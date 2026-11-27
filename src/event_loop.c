@@ -981,6 +981,17 @@ static EVENT_HANDLER(SLS_SPACE_CREATED)
             debug("%s: MISSION_CONTROL_ENTER %lld\n", __FUNCTION__, sid);
             g_mission_control_sid = sid;
             event_loop_post(&g_event_loop, MISSION_CONTROL_SHOW_ALL_WINDOWS, NULL, 0);
+
+            //
+            // NOTE: SLSSpaceGetType also reports type 3 for space ids that no longer exist,
+            // so short-lived system spaces (e.g. during sleep/wake or screen lock) can be
+            // mistaken for mission-control, and their destroy event may never match. Verify
+            // that the mission-control overlay is actually on screen, otherwise we would
+            // remain stuck in mission-control mode and refuse to focus spaces.
+            //
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.0f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                event_loop_post(&g_event_loop, MISSION_CONTROL_CHECK_FOR_EXIT, NULL, 0);
+            });
         }
     }
 }
@@ -1501,47 +1512,23 @@ static EVENT_HANDLER(MISSION_CONTROL_CHECK_FOR_EXIT)
 {
     if (!mission_control_is_active()) return;
 
-    CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
-    int window_count = CFArrayGetCount(window_list);
-    bool found = false;
-
-    for (int i = 0; i < window_count; ++i) {
-        CFDictionaryRef dictionary = CFArrayGetValueAtIndex(window_list, i);
-
-        CFStringRef name = CFDictionaryGetValue(dictionary, kCGWindowName);
-        if (name) continue;
-
-        CFStringRef owner = CFDictionaryGetValue(dictionary, kCGWindowOwnerName);
-        if (!owner) continue;
-
-        CFNumberRef layer_ref = CFDictionaryGetValue(dictionary, kCGWindowLayer);
-        if (!layer_ref) continue;
-
-        uint64_t layer = 0;
-        CFNumberGetValue(layer_ref, CFNumberGetType(layer_ref), &layer);
-        if (layer != 18) continue;
-
-        if (CFEqual(CFSTR("Dock"), owner)) {
-            found = true;
-            break;
-        }
-    }
-
-    if (found) {
+    if (mission_control_dock_overlay_is_visible()) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             event_loop_post(&g_event_loop, MISSION_CONTROL_CHECK_FOR_EXIT, NULL, 0);
         });
     } else {
+        debug("%s: mission-control overlay is no longer visible\n", __FUNCTION__);
+        g_mission_control_sid = 0;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.0f), dispatch_get_main_queue(), ^{
             event_loop_post(&g_event_loop, MISSION_CONTROL_EXIT, NULL, 0);
         });
     }
-
-    CFRelease(window_list);
 }
 
 static EVENT_HANDLER(MISSION_CONTROL_EXIT)
 {
+    if (!mission_control_is_active()) return;
+
     debug("%s:\n", __FUNCTION__);
 
     if (g_window_manager.menubar_opacity != 1.0f) {
@@ -1617,6 +1604,10 @@ static EVENT_HANDLER(DOCK_DID_CHANGE_PREF)
 static EVENT_HANDLER(SYSTEM_WOKE)
 {
     debug("%s:\n", __FUNCTION__);
+
+    if (mission_control_is_active()) {
+        event_loop_post(&g_event_loop, MISSION_CONTROL_CHECK_FOR_EXIT, NULL, 0);
+    }
 
     struct window *focused_window = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
     if (focused_window) {

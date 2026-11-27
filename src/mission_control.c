@@ -43,6 +43,64 @@ static const char *mission_control_mode_str[] = {
     [MISSION_CONTROL_MODE_SHOW_DESKTOP]       = "show-desktop"
 };
 
+//
+// NOTE: Mission Control is drawn by the Dock as an unnamed, on-screen window.
+// Prior to macOS 27 Golden Gate it lives at layer 18. On Golden Gate it lives
+// at layer 20 (kCGDockWindowLevel), which is shared with the regular Dock, so
+// we additionally require the window to cover an entire display.
+//
+static bool mission_control_dock_overlay_is_visible(void)
+{
+    bool goldengate = workspace_is_macos_goldengate();
+    uint64_t wanted_layer = goldengate ? 20 : 18;
+
+    uint32_t display_count = 0;
+    CGDirectDisplayID display_list[32];
+    if (goldengate) CGGetActiveDisplayList(32, display_list, &display_count);
+
+    CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
+    if (!window_list) return false;
+
+    int window_count = CFArrayGetCount(window_list);
+    bool found = false;
+
+    for (int i = 0; i < window_count && !found; ++i) {
+        CFDictionaryRef dictionary = CFArrayGetValueAtIndex(window_list, i);
+
+        CFStringRef name = CFDictionaryGetValue(dictionary, kCGWindowName);
+        if (name) continue;
+
+        CFStringRef owner = CFDictionaryGetValue(dictionary, kCGWindowOwnerName);
+        if (!owner || !CFEqual(CFSTR("Dock"), owner)) continue;
+
+        CFNumberRef layer_ref = CFDictionaryGetValue(dictionary, kCGWindowLayer);
+        if (!layer_ref) continue;
+
+        uint64_t layer = 0;
+        CFNumberGetValue(layer_ref, CFNumberGetType(layer_ref), &layer);
+        if (layer != wanted_layer) continue;
+
+        if (!goldengate) {
+            found = true;
+            break;
+        }
+
+        CFDictionaryRef bounds_ref = CFDictionaryGetValue(dictionary, kCGWindowBounds);
+        CGRect bounds;
+        if (!bounds_ref || !CGRectMakeWithDictionaryRepresentation(bounds_ref, &bounds)) continue;
+
+        for (uint32_t j = 0; j < display_count; ++j) {
+            if (CGRectEqualToRect(bounds, CGDisplayBounds(display_list[j]))) {
+                found = true;
+                break;
+            }
+        }
+    }
+
+    CFRelease(window_list);
+    return found;
+}
+
 static struct {
     AXUIElementRef ref;
     AXObserverRef observer_ref;
