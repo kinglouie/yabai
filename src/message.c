@@ -46,6 +46,10 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_SPLIT_RATIO           "split_ratio"
 #define COMMAND_CONFIG_SPLIT_TYPE            "split_type"
 #define COMMAND_CONFIG_AUTO_BALANCE          "auto_balance"
+#define COMMAND_CONFIG_AUTO_PAD              "auto_padding"
+#define COMMAND_CONFIG_AUTO_PAD_WIDTH        "auto_padding_width"
+#define COMMAND_CONFIG_AUTO_PAD_HEIGHT       "auto_padding_height"
+#define COMMAND_CONFIG_AUTO_PAD_ASPECT       "auto_padding_min_aspect"
 #define COMMAND_CONFIG_MOUSE_MOD             "mouse_modifier"
 #define COMMAND_CONFIG_MOUSE_ACTION1         "mouse_action1"
 #define COMMAND_CONFIG_MOUSE_ACTION2         "mouse_action2"
@@ -353,6 +357,14 @@ static bool token_is_positive_integer(struct token token, int *value)
     }
 
     return true;
+}
+
+static bool token_is_positive_percentage(struct token token, int *value)
+{
+    if (token.length < 2 || token.text[token.length - 1] != '%') return false;
+
+    token.length = token.length - 1;
+    return token_is_positive_integer(token, value);
 }
 
 static bool token_is_hexadecimal(struct token token, uint32_t *value)
@@ -1614,6 +1626,54 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 } else {
                     daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
                 }
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_AUTO_PAD)) {
+            struct token value = get_token(&message);
+            if (!token_is_valid(value)) {
+                fprintf(rsp, "%s\n", bool_str[g_space_manager.autopad.enabled]);
+            } else if (token_equals(value, ARGUMENT_COMMON_VAL_OFF)) {
+                space_manager_set_autopad(&g_space_manager, false);
+            } else if (token_equals(value, ARGUMENT_COMMON_VAL_ON)) {
+                space_manager_set_autopad(&g_space_manager, true);
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_AUTO_PAD_WIDTH)) {
+            struct token value = get_token(&message);
+            int width;
+            if (!token_is_valid(value)) {
+                fprintf(rsp, "%d%s\n", g_space_manager.autopad.width, g_space_manager.autopad.width_type == SPACE_AUTOPAD_VALUE_PERCENTAGE ? "%" : "");
+            } else if (token_is_positive_percentage(value, &width)) {
+                space_manager_set_autopad_width(&g_space_manager, SPACE_AUTOPAD_VALUE_PERCENTAGE, width);
+            } else if (token_is_positive_integer(value, &width)) {
+                space_manager_set_autopad_width(&g_space_manager, SPACE_AUTOPAD_VALUE_FIXED_INT, width);
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_AUTO_PAD_HEIGHT)) {
+            struct token value = get_token(&message);
+            int height;
+            if (!token_is_valid(value)) {
+                fprintf(rsp, "%d%s\n", g_space_manager.autopad.height, g_space_manager.autopad.height_type == SPACE_AUTOPAD_VALUE_PERCENTAGE ? "%" : "");
+            } else if (token_is_positive_percentage(value, &height)) {
+                space_manager_set_autopad_height(&g_space_manager, SPACE_AUTOPAD_VALUE_PERCENTAGE, height);
+            } else if (token_is_positive_integer(value, &height)) {
+                space_manager_set_autopad_height(&g_space_manager, SPACE_AUTOPAD_VALUE_FIXED_INT, height);
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_AUTO_PAD_ASPECT)) {
+            struct token value = get_token(&message);
+            float numerator;
+            int denominator;
+            if (!token_is_valid(value)) {
+                fprintf(rsp, "%s\n", g_space_manager.autopad.pretty_aspect_ratio);
+            } else if (token_is_float(value, &numerator) && numerator > 0.0f) {
+                space_manager_set_autopad_min_aspect(&g_space_manager, numerator, 1);
+            } else if (sscanf(value.text, "%3f:%3d", &numerator, &denominator) == 2 && numerator > 0.0f && denominator > 0) {
+                space_manager_set_autopad_min_aspect(&g_space_manager, numerator, denominator);
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
         } else if (token_equals(command, COMMAND_CONFIG_MOUSE_MOD)) {
             struct token value = get_token(&message);

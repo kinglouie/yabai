@@ -2369,22 +2369,26 @@ void window_manager_toggle_window_zoom_fullscreen(struct window_manager *wm, str
     struct window_node *node = view_find_window_node(view, window->id);
     assert(node);
 
-    if (node == view->root) return;
+    //
+    // NOTE: with auto_padding in effect, a single window can be zoomed to fullscreen
+    // to temporarily remove the auto_padding of the view.
+    //
+
+    if (node == view->root && !view->autopad.active && node->zoom != view->root) return;
 
     if (node->zoom == view->root) {
         node->zoom = NULL;
-        if (space_is_visible(view->sid)) {
-            window_node_flush(node);
-        } else {
-            view_set_flag(view, VIEW_IS_DIRTY);
-        }
     } else {
         node->zoom = view->root;
-        if (space_is_visible(view->sid)) {
-            window_node_flush(node);
-        } else {
-            view_set_flag(view, VIEW_IS_DIRTY);
-        }
+    }
+
+    if (space_manager_autopad_apply(&g_space_manager, view, 0)) {
+        view_update(view);
+        view_flush(view);
+    } else if (space_is_visible(view->sid)) {
+        window_node_flush(node);
+    } else {
+        view_set_flag(view, VIEW_IS_DIRTY);
     }
 }
 

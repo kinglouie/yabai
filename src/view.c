@@ -618,11 +618,51 @@ struct window_node *view_find_window_node(struct view *view, uint32_t window_id)
     return NULL;
 }
 
+static struct window_node *_view_remove_window_node(struct view *view, struct window *window, struct window_node *node);
+static struct window_node *_view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point);
+
+//
+// NOTE: auto_padding hooks; the padding of the view is adjusted for the new number of leafs
+// before the tree is modified (so that new splits use the auto_padding split_type), and
+// corrected afterwards. If the padding changed, the root is returned so that callers flush
+// the entire view, the same way this is handled for auto_balance.
+//
+
 struct window_node *view_remove_window_node(struct view *view, struct window *window)
 {
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return NULL;
 
+    bool relayout = space_manager_autopad_prepare_untile(&g_space_manager, view, window);
+    if (relayout) view_update(view);
+
+    struct window_node *result = _view_remove_window_node(view, window, node);
+
+    if (space_manager_autopad_apply(&g_space_manager, view, 0)) {
+        view_update(view);
+        relayout = true;
+    }
+
+    return relayout ? view->root : result;
+}
+
+struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point)
+{
+    bool relayout = space_manager_autopad_prepare_tile(&g_space_manager, view);
+    if (relayout) view_update(view);
+
+    struct window_node *result = _view_add_window_node_with_insertion_point(view, window, insertion_point);
+
+    if (space_manager_autopad_apply(&g_space_manager, view, 0)) {
+        view_update(view);
+        relayout = true;
+    }
+
+    return relayout ? view->root : result;
+}
+
+static struct window_node *_view_remove_window_node(struct view *view, struct window *window, struct window_node *node)
+{
     if (node->window_count > 1) {
         bool removed_entry = false;
         bool removed_order = false;
@@ -748,7 +788,7 @@ void view_stack_window_node(struct window_node *node, struct window *window)
     ++node->window_count;
 }
 
-struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point)
+static struct window_node *_view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point)
 {
     if (!window_node_is_occupied(view->root) &&
         window_node_is_leaf(view->root)) {
@@ -814,6 +854,30 @@ struct window_node *view_add_window_node_with_insertion_point(struct view *view,
 struct window_node *view_add_window_node(struct view *view, struct window *window)
 {
     return view_add_window_node_with_insertion_point(view, window, 0);
+}
+
+int view_occupied_leaf_count(struct view *view)
+{
+    int leaf_count = 0;
+
+    struct window_node *node = window_node_find_first_leaf(view->root);
+    while (node) {
+        if (window_node_is_occupied(node)) ++leaf_count;
+        node = window_node_find_next_leaf(node);
+    }
+
+    return leaf_count;
+}
+
+bool view_has_fullscreen_zoom(struct view *view)
+{
+    struct window_node *node = window_node_find_first_leaf(view->root);
+    while (node) {
+        if (node->zoom == view->root) return true;
+        node = window_node_find_next_leaf(node);
+    }
+
+    return false;
 }
 
 uint32_t *view_find_window_list(struct view *view, int *window_count)

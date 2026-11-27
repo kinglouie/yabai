@@ -115,6 +115,7 @@ void space_manager_refresh_view(struct space_manager *sm, uint64_t sid)
     struct view *view = space_manager_find_view(sm, sid);
     if (view->layout == VIEW_FLOAT) return;
 
+    space_manager_autopad_apply(sm, view, 0);
     view_update(view);
     view_flush(view);
 }
@@ -124,6 +125,7 @@ void space_manager_mark_view_invalid(struct space_manager *sm,  uint64_t sid)
     struct view *view = space_manager_find_view(sm, sid);
     if (view->layout == VIEW_FLOAT) return;
 
+    space_manager_autopad_apply(sm, view, 0);
     view_clear_flag(view, VIEW_IS_VALID);
 }
 
@@ -140,6 +142,197 @@ void space_manager_untile_window(struct view *view, struct window *window)
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);
     }
+}
+
+//
+// NOTE: auto_padding
+//
+// On large displays (wide aspect ratio, enough height) a small number of tiled windows are
+// constrained to a fixed target width/height and centered on the display, by overriding the
+// padding of the view. Windows are laid out side by side (split_type y) and balanced.
+// When the windows do not fit anymore, the user's own padding/split_type/auto_balance are restored.
+//
+
+#define AUTOPAD_AUTO_BALANCE (SPLIT_X | SPLIT_Y)
+
+static int space_manager_autopad_resolve(enum space_autopad_value_type type, int value, CGFloat total)
+{
+    return type == SPACE_AUTOPAD_VALUE_PERCENTAGE ? (int)((value * total) / 100) : value;
+}
+
+static bool space_manager_autopad_compute(struct space_manager *sm, struct view *view, int leaf_count, int *top, int *bottom, int *left, int *right)
+{
+    if (!sm->autopad.enabled)           return false;
+    if (view->layout == VIEW_FLOAT)     return false;
+    if (leaf_count <= 0)                return false;
+    if (view_has_fullscreen_zoom(view)) return false;
+
+    CGRect frame = CGDisplayBounds(space_display_id(view->sid));
+    if (frame.size.width <= 0 || frame.size.height <= 0) return false;
+
+    int target_width  = space_manager_autopad_resolve(sm->autopad.width_type, sm->autopad.width, frame.size.width);
+    int target_height = space_manager_autopad_resolve(sm->autopad.height_type, sm->autopad.height, frame.size.height);
+    if (target_width <= 0 || target_height <= 0) return false;
+
+    if (frame.size.width / frame.size.height < sm->autopad.min_aspect) return false;
+    if (frame.size.height <= target_height)                            return false;
+
+    int fit = frame.size.width / target_width;
+    if (leaf_count > fit) return false;
+
+    //
+    // NOTE: a single window gets twice the target width if there is room for it
+    //
+
+    int columns = (leaf_count == 1 && fit >= 2) ? 2 : leaf_count;
+    int gap     = view_check_flag(view, VIEW_ENABLE_GAP) ? view->window_gap : 0;
+    int gaps    = leaf_count > 1 ? (leaf_count - 1) * gap : 0;
+
+    int horizontal = max(0, (int)(frame.size.width - gaps - columns * target_width) / 2);
+    int vertical   = max(0, (int)(frame.size.height - target_height) / 2);
+
+    *top    = vertical;
+    *bottom = vertical;
+    *left   = horizontal;
+    *right  = horizontal;
+
+    return true;
+}
+
+//
+// NOTE: computes and applies the auto_padding state of the view for its current number of
+// occupied leafs + leaf_delta. Does not update or flush the view; returns true if the padding
+// of the view changed and the caller has to call view_update.
+//
+
+bool space_manager_autopad_apply(struct space_manager *sm, struct view *view, int leaf_delta)
+{
+    struct view_autopad *ap = &view->autopad;
+    if (!sm->autopad.enabled && !ap->active) return false;
+
+    if (ap->active) {
+        if (view->top_padding    != ap->applied_top_padding)    ap->saved_top_padding    = view->top_padding;
+        if (view->bottom_padding != ap->applied_bottom_padding) ap->saved_bottom_padding = view->bottom_padding;
+        if (view->left_padding   != ap->applied_left_padding)   ap->saved_left_padding   = view->left_padding;
+        if (view->right_padding  != ap->applied_right_padding)  ap->saved_right_padding  = view->right_padding;
+        if (view->split_type     != SPLIT_Y)                    ap->saved_split_type     = view->split_type;
+        if (view->auto_balance   != AUTOPAD_AUTO_BALANCE)       ap->saved_auto_balance   = view->auto_balance;
+    }
+
+    int top, bottom, left, right;
+    int leaf_count = view_occupied_leaf_count(view) + leaf_delta;
+
+    if (space_manager_autopad_compute(sm, view, leaf_count, &top, &bottom, &left, &right)) {
+        if (!ap->active) {
+            ap->saved_top_padding    = view->top_padding;
+            ap->saved_bottom_padding = view->bottom_padding;
+            ap->saved_left_padding   = view->left_padding;
+            ap->saved_right_padding  = view->right_padding;
+            ap->saved_split_type     = view->split_type;
+            ap->saved_auto_balance   = view->auto_balance;
+            ap->active = true;
+        }
+
+        bool changed = view->top_padding    != top    ||
+                       view->bottom_padding != bottom ||
+                       view->left_padding   != left   ||
+                       view->right_padding  != right;
+
+        view->top_padding    = ap->applied_top_padding    = top;
+        view->bottom_padding = ap->applied_bottom_padding = bottom;
+        view->left_padding   = ap->applied_left_padding   = left;
+        view->right_padding  = ap->applied_right_padding  = right;
+        view->split_type     = SPLIT_Y;
+        view->auto_balance   = AUTOPAD_AUTO_BALANCE;
+
+        return changed;
+    }
+
+    if (ap->active) {
+        bool changed = view->top_padding    != ap->saved_top_padding    ||
+                       view->bottom_padding != ap->saved_bottom_padding ||
+                       view->left_padding   != ap->saved_left_padding   ||
+                       view->right_padding  != ap->saved_right_padding;
+
+        view->top_padding    = ap->saved_top_padding;
+        view->bottom_padding = ap->saved_bottom_padding;
+        view->left_padding   = ap->saved_left_padding;
+        view->right_padding  = ap->saved_right_padding;
+        view->split_type     = ap->saved_split_type;
+        view->auto_balance   = ap->saved_auto_balance;
+        ap->active = false;
+
+        return changed;
+    }
+
+    return false;
+}
+
+bool space_manager_autopad_prepare_tile(struct space_manager *sm, struct view *view)
+{
+    //
+    // NOTE: adding a window creates a new leaf, unless the view is a stack with windows in it.
+    // Mispredictions (e.g. explicit stack insertion) are corrected by calling
+    // space_manager_autopad_apply(sm, view, 0) after the window was added.
+    //
+
+    int leaf_delta = (view->layout == VIEW_BSP || !view->root->window_count) ? 1 : 0;
+    return space_manager_autopad_apply(sm, view, leaf_delta);
+}
+
+bool space_manager_autopad_prepare_untile(struct space_manager *sm, struct view *view, struct window *window)
+{
+    struct window_node *node = view_find_window_node(view, window->id);
+    int leaf_delta = (node && node->window_count == 1) ? -1 : 0;
+    return space_manager_autopad_apply(sm, view, leaf_delta);
+}
+
+void space_manager_set_autopad(struct space_manager *sm, bool enabled)
+{
+    if (sm->autopad.enabled == enabled) return;
+
+    sm->autopad.enabled = enabled;
+    space_manager_mark_spaces_invalid(sm);
+}
+
+void space_manager_set_autopad_width(struct space_manager *sm, enum space_autopad_value_type type, int width)
+{
+    bool changed = sm->autopad.width_type != type || sm->autopad.width != width;
+
+    sm->autopad.width_type = type;
+    sm->autopad.width = width;
+
+    if (sm->autopad.enabled && changed) space_manager_mark_spaces_invalid(sm);
+}
+
+void space_manager_set_autopad_height(struct space_manager *sm, enum space_autopad_value_type type, int height)
+{
+    bool changed = sm->autopad.height_type != type || sm->autopad.height != height;
+
+    sm->autopad.height_type = type;
+    sm->autopad.height = height;
+
+    if (sm->autopad.enabled && changed) space_manager_mark_spaces_invalid(sm);
+}
+
+void space_manager_set_autopad_min_aspect(struct space_manager *sm, float aspect_numerator, int aspect_denominator)
+{
+    float old_aspect = sm->autopad.min_aspect;
+
+    if (aspect_denominator > 1) {
+        //
+        // NOTE: X:Y form is treated with a tolerance of one unit of the numerator,
+        // e.g. 21:9 also matches 3440x1440 (2.389) and 20:9 matches 5120x2160 (2.37).
+        //
+
+        snprintf(sm->autopad.pretty_aspect_ratio, sizeof(sm->autopad.pretty_aspect_ratio), "%d:%d", (int)aspect_numerator, aspect_denominator);
+        sm->autopad.min_aspect = (aspect_numerator - 1.0f) / (float)aspect_denominator;
+    } else {
+        snprintf(sm->autopad.pretty_aspect_ratio, sizeof(sm->autopad.pretty_aspect_ratio), "%.4f", aspect_numerator);
+        sm->autopad.min_aspect = aspect_numerator;
+    }
+
+    if (sm->autopad.enabled && old_aspect != sm->autopad.min_aspect) space_manager_mark_spaces_invalid(sm);
 }
 
 struct space_label *space_manager_get_label_for_space(struct space_manager *sm, uint64_t sid)
@@ -221,6 +414,7 @@ bool space_manager_set_gap_for_space(struct space_manager *sm, uint64_t sid, int
         view->window_gap = add_and_clamp_to_zero(view->window_gap, gap);
     }
 
+    space_manager_autopad_apply(sm, view, 0);
     view_update(view);
     view_flush(view);
 
@@ -279,6 +473,7 @@ void space_manager_set_window_gap_for_all_spaces(struct space_manager *sm, int w
     table_for (struct view *view, sm->view, {
         if (!view_check_flag(view, VIEW_WINDOW_GAP)) {
             view->window_gap = window_gap;
+            space_manager_autopad_apply(sm, view, 0);
             view_update(view);
             view_flush(view);
         }
@@ -291,6 +486,7 @@ void space_manager_set_top_padding_for_all_spaces(struct space_manager *sm, int 
     table_for (struct view *view, sm->view, {
         if (!view_check_flag(view, VIEW_TOP_PADDING)) {
             view->top_padding = top_padding;
+            space_manager_autopad_apply(sm, view, 0);
             view_update(view);
             view_flush(view);
         }
@@ -303,6 +499,7 @@ void space_manager_set_bottom_padding_for_all_spaces(struct space_manager *sm, i
     table_for (struct view *view, sm->view, {
         if (!view_check_flag(view, VIEW_BOTTOM_PADDING)) {
             view->bottom_padding = bottom_padding;
+            space_manager_autopad_apply(sm, view, 0);
             view_update(view);
             view_flush(view);
         }
@@ -315,6 +512,7 @@ void space_manager_set_left_padding_for_all_spaces(struct space_manager *sm, int
     table_for (struct view *view, sm->view, {
         if (!view_check_flag(view, VIEW_LEFT_PADDING)) {
             view->left_padding = left_padding;
+            space_manager_autopad_apply(sm, view, 0);
             view_update(view);
             view_flush(view);
         }
@@ -327,6 +525,7 @@ void space_manager_set_right_padding_for_all_spaces(struct space_manager *sm, in
     table_for (struct view *view, sm->view, {
         if (!view_check_flag(view, VIEW_RIGHT_PADDING)) {
             view->right_padding = right_padding;
+            space_manager_autopad_apply(sm, view, 0);
             view_update(view);
             view_flush(view);
         }
@@ -370,6 +569,7 @@ bool space_manager_set_padding_for_space(struct space_manager *sm, uint64_t sid,
         view->right_padding  = add_and_clamp_to_zero(view->right_padding, right);
     }
 
+    space_manager_autopad_apply(sm, view, 0);
     view_update(view);
     view_flush(view);
 
@@ -786,6 +986,9 @@ static enum space_op_error space_manager_swap_space_with_space_on_display(uint32
         if      (label->sid == a_sid) label->sid = b_sid;
         else if (label->sid == b_sid) label->sid = a_sid;
     }
+
+    space_manager_autopad_apply(&g_space_manager, a_view, 0);
+    space_manager_autopad_apply(&g_space_manager, b_view, 0);
 
     view_update(a_view);
     view_update(b_view);
@@ -1206,6 +1409,13 @@ void space_manager_handle_display_add(struct space_manager *sm, uint32_t did)
 void space_manager_begin(struct space_manager *sm)
 {
     sm->layout = VIEW_FLOAT;
+    sm->autopad.enabled = false;
+    sm->autopad.width_type = SPACE_AUTOPAD_VALUE_FIXED_INT;
+    sm->autopad.width = 840;
+    sm->autopad.height_type = SPACE_AUTOPAD_VALUE_FIXED_INT;
+    sm->autopad.height = 1200;
+    space_manager_set_autopad_min_aspect(sm, 20.0f, 9);
+
     sm->split_ratio = 0.5f;
     sm->auto_balance = SPLIT_NONE;
     sm->split_type = SPLIT_AUTO;

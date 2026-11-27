@@ -7,6 +7,26 @@ struct space_label
     char *label;
 };
 
+enum space_autopad_value_type
+{
+    SPACE_AUTOPAD_VALUE_FIXED_INT,
+    SPACE_AUTOPAD_VALUE_PERCENTAGE,
+};
+
+struct space_autopad
+{
+    bool enabled;
+
+    char pretty_aspect_ratio[16]; // NNN:MMM or X.XXXX
+    float min_aspect;
+
+    enum space_autopad_value_type height_type;
+    int height;
+
+    enum space_autopad_value_type width_type;
+    int width;
+};
+
 struct space_manager
 {
     struct table view;
@@ -25,6 +45,7 @@ struct space_manager
     enum window_insertion_point window_insertion_point;
     bool window_zoom_persist;
     uint32_t auto_balance;
+    struct space_autopad autopad;
     struct space_label *labels;
     bool skip_window_focus_animation;
 };
@@ -107,5 +128,13 @@ void space_manager_mark_spaces_invalid(struct space_manager *sm);
 bool space_manager_refresh_application_windows(struct space_manager *sm);
 void space_manager_handle_display_add(struct space_manager *sm, uint32_t did);
 void space_manager_begin(struct space_manager *sm);
+
+void space_manager_set_autopad(struct space_manager *sm, bool enabled);
+void space_manager_set_autopad_width(struct space_manager *sm, enum space_autopad_value_type type, int width);
+void space_manager_set_autopad_height(struct space_manager *sm, enum space_autopad_value_type type, int height);
+void space_manager_set_autopad_min_aspect(struct space_manager *sm, float aspect_numerator, int aspect_denominator);
+bool space_manager_autopad_apply(struct space_manager *sm, struct view *view, int leaf_delta);
+bool space_manager_autopad_prepare_tile(struct space_manager *sm, struct view *view);
+bool space_manager_autopad_prepare_untile(struct space_manager *sm, struct view *view, struct window *window);
 
 #endif

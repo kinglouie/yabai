@@ -198,6 +198,29 @@ enum view_flag
     VIEW_SPLIT_TYPE     = 0x800,
 };
 
+//
+// NOTE: state of the auto_padding feature for a single view.
+// While active, the view's padding, split_type and auto_balance are overridden;
+// the user's own values are kept in the saved_* members and restored on deactivation.
+// The applied_* members hold the values we wrote, so that we can detect changes made
+// by the user (config commands) while auto_padding is in effect.
+//
+
+struct view_autopad
+{
+    bool active;
+    int saved_top_padding;
+    int saved_bottom_padding;
+    int saved_left_padding;
+    int saved_right_padding;
+    enum window_node_split saved_split_type;
+    uint32_t saved_auto_balance;
+    int applied_top_padding;
+    int applied_bottom_padding;
+    int applied_left_padding;
+    int applied_right_padding;
+};
+
 struct view
 {
     CFStringRef uuid;
@@ -213,6 +236,7 @@ struct view
     int window_gap;
     uint32_t auto_balance;
     uint64_t flags;
+    struct view_autopad autopad;
 };
 
 #define view_check_flag(v, x) ((v)->flags  &  (x))
@@ -240,6 +264,8 @@ struct window_node *view_add_window_node_with_insertion_point(struct view *view,
 struct window_node *view_add_window_node(struct view *view, struct window *window);
 struct window_node *view_remove_window_node(struct view *view, struct window *window);
 uint32_t *view_find_window_list(struct view *view, int *window_count);
+int view_occupied_leaf_count(struct view *view);
+bool view_has_fullscreen_zoom(struct view *view);
 
 void view_serialize(FILE *rsp, struct view *view, uint64_t flags);
 bool view_is_invalid(struct view *view);
